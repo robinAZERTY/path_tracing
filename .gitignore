@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+.pytest_cache/
+
+# Local history, renders and downloaded binaries (not published)
+backup/
+renders/
+third_party/
+prototypes/
+
+# Old lithophane relief taken from a personal photo (replaced by lithophane_relief.npz)
+pathtracer/data/lithophanie_IMG_5636.npz
+
+# Editors / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini
+
+# French working copies (local only; the published docs are in English)
+README.fr.md
+pathtracer/README.fr.md
+BUT.md
+

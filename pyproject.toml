@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "path-tracing"
+version = "0.3.0"
+description = "Interactive spectral path tracer: polarization, thin films, dispersion (Slang/SlangPy, hardware ray tracing)"
+readme = "README.md"
+authors = [{ name = "robinAZERTY" }]
+license = "MIT"
+license-files = ["LICENSE", "THIRD_PARTY.md"]
+requires-python = ">=3.12"
+keywords = ["path tracing", "spectral rendering", "polarization", "thin film", "slang", "slangpy", "ray tracing"]
+dependencies = [
+    "numpy>=2.0",
+    "slangpy>=0.43",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=8"]
+# tools/make_lithophane_relief.py --png, tools/boite_video.py
+tools = ["pillow", "imageio-ffmpeg"]
+# référence indépendante (tools/mitsuba_ref.py) : variantes *_spectral_polarized
+ref = ["mitsuba==3.9.1"]
+
+[tool.setuptools]
+packages = ["pathtracer"]
+
+[tool.setuptools.package-data]
+pathtracer = ["shaders/*.slang", "data/nk/*.txt", "data/lithophane_relief.npz", "data/*.txt"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-p no:cacheprovider"
