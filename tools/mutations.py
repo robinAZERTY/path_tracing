@@ -520,6 +520,9 @@ def run(name, desc, edits, tests) -> tuple[str, str, float]:
                            cwd=dst, env=env, capture_output=True, text=True, encoding="utf-8", errors="replace")
         dt = time.perf_counter() - t0
         failed = [l.split(" - ")[0].replace("FAILED ", "") for l in p.stdout.splitlines() if l.startswith("FAILED")]
+        last = (p.stdout.strip().splitlines() or [""])[-1]
+        if p.returncode == 0 and "skipped" in last:
+            return "NON DÉTECTÉE", f"tests sautés : {last} (OIDN absent ? python tools/get_oidn.py)", dt
         if p.returncode == 0:
             return "NON DÉTECTÉE", "tous les tests passent", dt
         if p.returncode == 1 and failed:
