@@ -2,7 +2,9 @@
 
 Le dossier des shaders peut être remplacé par la variable d'environnement
 PATHTRACER_SHADER_DIR (tests « à rebours » de tools/mutations.py : copie modifiée du
-noyau) ; le cache disque des shaders est alors désactivé.
+noyau) ; le cache disque des shaders est alors désactivé, sauf si PATHTRACER_SHADER_CACHE
+désigne un dossier (mutations.py : un dossier NEUF par copie, partagé par la vérification
+de compilation et pytest ; jamais réutilisé, donc pas de cache périmé).
 """
 from __future__ import annotations
 
@@ -27,7 +29,9 @@ def create_device(device_type: spy.DeviceType = spy.DeviceType.automatic) -> spy
     """Nouvel appareil avec les shaders du moteur dans le chemin d'inclusion."""
     sdir = shader_dir()
     kw = {}
-    if sdir == PACKAGE_SHADERS:
+    if os.environ.get("PATHTRACER_SHADER_CACHE"):
+        kw["shader_cache_path"] = os.environ["PATHTRACER_SHADER_CACHE"]
+    elif sdir == PACKAGE_SHADERS:
         cache = Path(tempfile.gettempdir()) / "pathtracer_slang_cache"
         kw["shader_cache_path"] = str(cache)
     opts = spy.SlangCompilerOptions({"include_paths": [str(sdir), str(spy.SHADER_PATH)]})

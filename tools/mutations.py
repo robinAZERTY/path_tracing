@@ -2,8 +2,10 @@
 paquet (noyau Slang ou, depuis la phase 3, code Python) ; les fichiers de test visés
 doivent alors échouer.
 
-    python tools/mutations.py                 # toutes les mutations
+    python tools/mutations.py                 # toutes les mutations (6 en parallèle)
     python tools/mutations.py rp_egal_rs ...  # sélection par nom
+    python tools/mutations.py --changed       # fichiers modifiés depuis le dernier commit
+    python tools/mutations.py -j 1            # en série
 
 Chaque texte remplacé doit apparaître exactement une fois dans son fichier (sinon la
 mutation est déclarée invalide). Fichier sans « / » : shader de pathtracer/shaders ; sinon
@@ -12,23 +14,33 @@ pyproject.toml sont copiés dans un dossier temporaire où tournent les sous-pro
 paquet copié l'emporte sur l'installation éditable, ce que vérifie la compilation
 préalable) ; PATHTRACER_SHADER_DIR pointe vers les shaders copiés (cache disque coupé),
 PATHTRACER_OIDN_DIR vers les DLL d'OIDN. Le noyau muté est d'abord compilé seul : une
-mutation qui ne compile pas n'est pas comptée comme détectée. `-x` pour s'arrêter au
-premier échec. Hors de la suite pytest (≈ 4 min au total).
+mutation qui ne compile pas n'est pas comptée comme détectée (mutation Python seule : on
+vérifie seulement que la copie est importée). pytest tourne avec `-x` (arrêt au premier
+échec). Hors de la suite pytest.
+
+Durée (2026-12-12, i7-13620H 10 cœurs + RTX 5060 Laptop, 102 mutations) : 1138 s en série,
+211 s avec 6 en parallèle (échantillon de 13 : 182 s ; 4 → 50 s, 6 → 44 s, 8 → 41 s). Le
+coût fixe par mutation est la compilation Slang (≈ 4 s pour toutes les variantes) ; le cache
+disque par copie (PATHTRACER_SHADER_CACHE) n'en retire que ≈ 0,6 s : le parallélisme est le
+vrai levier.
 """
 from __future__ import annotations
 
+import argparse
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from pathtracer import oidn  # noqa: E402  (dossier des DLL d'OIDN)
 
+DEFAULT_JOBS = 6                 # fixé par mesure (voir docstring)
 POL_TESTS = ["test_polarization.py", "test_mitsuba_ref.py"]
 DN_TESTS = ["test_aov.py", "test_denoise.py"]
 MED_TESTS = ["test_media.py"]
@@ -449,9 +461,32 @@ COMPILE_CHECK = (
 )
 
 
+IMPORT_CHECK = COMPILE_CHECK.split("dev = d.get_device(); ")[0]
+
+
+def _is_shader(fname: str) -> bool:
+    return "/" not in fname or fname.endswith(".slang")
+
+
+def _path(fname: str) -> str:
+    """Chemin relatif à la racine du fichier visé par une mutation."""
+    return fname if "/" in fname else f"pathtracer/shaders/{fname}"
+
+
+def changed_files() -> set[str]:
+    """Fichiers modifiés depuis le dernier commit (suivis ou non), chemins à « / »."""
+    out = set()
+    for cmd in (["git", "diff", "--name-only", "HEAD"], ["git", "ls-files", "--others", "--exclude-standard"]):
+        p = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
+        if p.returncode != 0:
+            raise SystemExit(f"--changed : git a échoué ({' '.join(cmd)}) : {p.stderr.strip()}")
+        out |= {l.strip() for l in p.stdout.splitlines() if l.strip()}
+    return out
+
+
 def apply(dst: Path, edits) -> str | None:
     for fname, old, new in edits:
-        f = dst / (fname if "/" in fname else f"pathtracer/shaders/{fname}")
+        f = dst / _path(fname)
         text = f.read_text(encoding="utf-8")
         if text.count(old) != 1:
             return f"{fname} : texte trouvé {text.count(old)} fois"
@@ -471,8 +506,12 @@ def run(name, desc, edits, tests) -> tuple[str, str, float]:
         if err:
             return "INVALIDE", err, 0.0
         env = dict(os.environ, PATHTRACER_SHADER_DIR=str(dst / "pathtracer" / "shaders"),
+                   PATHTRACER_SHADER_CACHE=str(dst / "shader_cache"),   # neuf : partagé par les 2 étapes
                    PATHTRACER_OIDN_DIR=str(oidn.library_dir()), PYTHONDONTWRITEBYTECODE="1")
-        c = subprocess.run([sys.executable, "-c", COMPILE_CHECK], cwd=dst, env=env,
+        # mutation Python seule : les shaders ne changent pas, seule la priorité de la copie
+        # est vérifiée (la compilation complète serait faite pour rien)
+        check = COMPILE_CHECK if any(_is_shader(f) for f, _, _ in edits) else IMPORT_CHECK
+        c = subprocess.run([sys.executable, "-c", check], cwd=dst, env=env,
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
         if c.returncode != 0:
             return "NE COMPILE PAS", (c.stderr.strip().splitlines() or ["?"])[-1], time.perf_counter() - t0
@@ -490,17 +529,35 @@ def run(name, desc, edits, tests) -> tuple[str, str, float]:
 
 def main(argv: list[str]) -> int:
     sys.stdout.reconfigure(encoding="utf-8")
-    chosen = [m for m in MUTATIONS if not argv or m[0] in argv]
-    unknown = set(argv) - {m[0] for m in MUTATIONS}
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("names", nargs="*", help="mutations à lancer (défaut : toutes)")
+    ap.add_argument("-j", "--jobs", type=int, default=DEFAULT_JOBS,
+                    help=f"mutations en parallèle (défaut {DEFAULT_JOBS})")
+    ap.add_argument("--changed", action="store_true",
+                    help="seulement les mutations dont un fichier visé ou un fichier de test a "
+                         "changé depuis le dernier commit (en fin d'étape : toutes)")
+    a = ap.parse_args(argv)
+    unknown = set(a.names) - {m[0] for m in MUTATIONS}
     if unknown:
         print("mutations inconnues :", ", ".join(sorted(unknown)))
         return 2
+    chosen = [m for m in MUTATIONS if not a.names or m[0] in a.names]
+    if a.changed:
+        ch = changed_files()
+        chosen = [m for m in chosen
+                  if any(_path(f) in ch for f, _, _ in m[2]) or any(f"tests/{t}" in ch for t in m[3])]
+        print(f"--changed : {len(chosen)} mutation(s) concernée(s) par {len(ch)} fichier(s) modifié(s)\n")
     bad = 0
-    for name, desc, edits, tests in chosen:
-        verdict, detail, dt = run(name, desc, edits, tests)
-        bad += verdict != "détectée"
-        print(f"{verdict:14s} {name:26s} {dt:5.1f} s  {desc} -> {detail}", flush=True)
-    print(f"\n{len(chosen) - bad}/{len(chosen)} mutations détectées")
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=max(1, a.jobs)) as ex:    # sous-processus : des fils suffisent
+        futs = {ex.submit(run, *m): m for m in chosen}
+        for fut in as_completed(futs):
+            name, desc = futs[fut][:2]
+            verdict, detail, dt = fut.result()
+            bad += verdict != "détectée"
+            print(f"{verdict:14s} {name:26s} {dt:5.1f} s  {desc} -> {detail}", flush=True)
+    print(f"\n{len(chosen) - bad}/{len(chosen)} mutations détectées en {time.perf_counter() - t0:.0f} s "
+          f"({a.jobs} en parallèle)")
     return 1 if bad else 0
 
 
